@@ -1,0 +1,31 @@
+# 更新日志
+
+所有值得注意的改动都会记在这里。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## 0.2.0 — 2026-12-02
+
+### 新增
+
+- `screen_capture` 新增 `clipped` 与 `requested` 字段：矩形超出主屏时自动裁剪到屏幕内，并在输出里说明原始请求，不再返回带黑边的图
+- 完全落在屏幕外的矩形直接报错，提示当前只截主显示器
+- `screen_regions set` 保存超出屏幕的区域时给出 `warning`，`list`/`set` 的输出里同样会提示
+- 预设名查找改为**不区分大小写**（存 `Chat`，用 `chat` 也能命中）
+- 未知预设名的报错会列出当前已保存的区域，便于自纠
+- 截图输出在控制行里显示预设名（`preset chat`）
+
+### 文档
+
+- README 重写为中文完整版：安装、参数速查、8 条典型流程、坐标/DPI/多屏说明、配置、排错表、性能实测数据
+- 新增 `README.en.md`（英文版）与 `docs/workflow.svg`（一轮抓屏流程图）
+- 新增 `assets/icon.png`（512×512 位图图标，用于插件市场展示）
+- 补充隐私说明与实现要点（为什么 Windows 兜底脚本故意保持极简）
+
+## 0.1.0 — 2026-12-02
+
+### 新增
+
+- 首个版本：`screen_capture`（整屏 / 矩形 / 预设区域，支持 `scale`、`format`、`quality`、`delayMs`、`savePath`）与 `screen_regions`（`list` / `set` / `remove`）
+- 截图以 image 块返回给模型；线路不支持图片时退化为返回文件路径
+- 四条抓屏路径：Electron `desktopCapturer`（DSH 内）、Windows GDI PowerShell 兜底、macOS `screencapture`、Linux `grim`/`maim`/`import`
+- 截图自动落盘并按 `keepShots` 清理旧文件；预设以原子写入方式保存在 `~/.dsh/screen-sense/presets.json`
+- 零运行时依赖、无网络访问、无设置页

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Screen Sense",
-    "description": "Let the agent see your screen: live screenshots and fixed capture regions returned as images."
+    "description": "Let the agent actually see the screen: full-display, rectangular or saved-region captures come back as images, so the same area can be watched across turns."
   }
 }

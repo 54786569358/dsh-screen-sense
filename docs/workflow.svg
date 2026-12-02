@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="260" viewBox="0 0 1080 260" font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    </marker>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#131a26"/>
+      <stop offset="1" stop-color="#0d131d"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1080" height="260" rx="18" fill="#0b1018"/>
+  <text x="40" y="46" fill="#e2e8f0" font-size="19" font-weight="600">一轮典型抓屏流程</text>
+  <text x="40" y="72" fill="#7c8ba1" font-size="13">先低分辨率定位，再小区域精读，最后把区域存成预设反复使用</text>
+
+  <g>
+    <rect x="40" y="96" width="168" height="86" rx="12" fill="url(#card)" stroke="#22d3ee" stroke-opacity="0.5"/>
+    <text x="58" y="128" fill="#22d3ee" font-size="13" font-weight="600">1 · 用户提问</text>
+    <text x="58" y="150" fill="#cbd5e1" font-size="12">“我这屏幕上什么情况”</text>
+    <text x="58" y="168" fill="#7c8ba1" font-size="11">不需要复制粘贴</text>
+  </g>
+
+  <g>
+    <rect x="240" y="96" width="196" height="86" rx="12" fill="url(#card)" stroke="#60a5fa" stroke-opacity="0.5"/>
+    <text x="258" y="128" fill="#60a5fa" font-size="13" font-weight="600">2 · 整屏定位</text>
+    <text x="258" y="150" fill="#cbd5e1" font-size="12">screen_capture(full, 0.5)</text>
+    <text x="258" y="168" fill="#7c8ba1" font-size="11">约 0.3 MB · 1.6 s</text>
+  </g>
+
+  <g>
+    <rect x="468" y="96" width="196" height="86" rx="12" fill="url(#card)" stroke="#a78bfa" stroke-opacity="0.5"/>
+    <text x="486" y="128" fill="#a78bfa" font-size="13" font-weight="600">3 · 读出坐标</text>
+    <text x="486" y="150" fill="#cbd5e1" font-size="12">从图上找到目标区域</text>
+    <text x="486" y="168" fill="#7c8ba1" font-size="11">例如 120,80,900,600</text>
+  </g>
+
+  <g>
+    <rect x="696" y="96" width="176" height="86" rx="12" fill="url(#card)" stroke="#f472b6" stroke-opacity="0.5"/>
+    <text x="714" y="128" fill="#f472b6" font-size="13" font-weight="600">4 · 存成预设</text>
+    <text x="714" y="150" fill="#cbd5e1" font-size="12">screen_regions set</text>
+    <text x="714" y="168" fill="#7c8ba1" font-size="11">名字沿用即可复用</text>
+  </g>
+
+  <g>
+    <rect x="904" y="96" width="136" height="86" rx="12" fill="url(#card)" stroke="#34d399" stroke-opacity="0.5"/>
+    <text x="922" y="128" fill="#34d399" font-size="13" font-weight="600">5 · 定点复测</text>
+    <text x="922" y="150" fill="#cbd5e1" font-size="12">region="面板名"</text>
+    <text x="922" y="168" fill="#7c8ba1" font-size="11">每轮只看这一块</text>
+  </g>
+
+  <line x1="208" y1="139" x2="232" y2="139" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="436" y1="139" x2="460" y2="139" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="664" y1="139" x2="688" y2="139" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="872" y1="139" x2="896" y2="139" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <text x="40" y="226" fill="#7c8ba1" font-size="12">坐标 = 主显示器逻辑像素 · 截图同时落盘到 ~/.dsh/screen-sense/shots/ · 图片以 image 块回到模型</text>
+</svg>

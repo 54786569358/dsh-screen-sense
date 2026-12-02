@@ -53,6 +53,33 @@ function describeRect(rect) {
   return `${rect.x},${rect.y} ${rect.width}x${rect.height}`
 }
 
+// Only the primary display is captured, so a rectangle that reaches outside it
+// would come back as black padding. Clamp to the screen and say so.
+function clampToScreen(rect, screen) {
+  if (!screen || screen.unknown || !(screen.width > 0) || !(screen.height > 0)) return { rect, clipped: false }
+  const left = Math.max(screen.x, rect.x)
+  const top = Math.max(screen.y, rect.y)
+  const right = Math.min(screen.x + screen.width, rect.x + rect.width)
+  const bottom = Math.min(screen.y + screen.height, rect.y + rect.height)
+  if (right <= left || bottom <= top) {
+    throw new Error(
+      `region ${describeRect(rect)} does not overlap the screen ${screen.x},${screen.y} ${screen.width}x${screen.height}; only the primary display is captured`,
+    )
+  }
+  const inside = left === rect.x && top === rect.y && right === rect.x + rect.width && bottom === rect.y + rect.height
+  if (inside) return { rect, clipped: false }
+  return { rect: { x: left, y: top, width: right - left, height: bottom - top }, clipped: true }
+}
+
+function rectInside(rect, screen) {
+  return (
+    rect.x >= screen.x &&
+    rect.y >= screen.y &&
+    rect.x + rect.width <= screen.x + screen.width &&
+    rect.y + rect.height <= screen.y + screen.height
+  )
+}
+
 async function canEmitImages(ctx, exec) {
   try {
     const llm = ctx.get('llm')
@@ -100,7 +127,13 @@ export function apply(ctx, config = {}) {
     if (preset) {
       return { rect: { x: preset.x, y: preset.y, width: preset.width, height: preset.height }, label: preset.name, preset: preset.name }
     }
-    return { rect: parseRectExpression(text), label: text }
+    if (/[\d,;\s×]/.test(text)) return { rect: parseRectExpression(text), label: text }
+    const saved = (await store.list()).map((item) => item.name)
+    throw new Error(
+      saved.length > 0
+        ? `unknown region "${text}": saved regions are ${saved.join(', ')}; pass "full" or "x,y,width,height"`
+        : `unknown region "${text}": no saved regions yet; pass "full" or "x,y,width,height", or save one with screen_regions`,
+    )
   }
 
   const pruneShots = async () => {
@@ -171,6 +204,12 @@ export function apply(ctx, config = {}) {
             required: ['x', 'y', 'width', 'height'],
           },
           label: { type: 'string' },
+          clipped: { type: 'boolean' },
+          requested: {
+            type: 'object',
+            properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+            required: ['x', 'y', 'width', 'height'],
+          },
           scale: { type: 'number' },
           format: { type: 'string' },
           durationMs: { type: 'integer' },
@@ -195,7 +234,9 @@ export function apply(ctx, config = {}) {
       },
       render(args, value) {
         const parts = [`Screenshot ${value.width}x${value.height} px`]
+        if (value.label) parts.push(`preset ${value.label}`)
         if (value.region) parts.push(`region ${describeRect(value.region)}`)
+        if (value.clipped && value.requested) parts.push(`clipped from ${describeRect(value.requested)}`)
         if (value.screen && value.screen.width > 0) parts.push(`screen ${value.screen.width}x${value.screen.height}`)
         if (value.scale && value.scale !== 1) parts.push(`scale ${value.scale}`)
         parts.push(String(value.format ?? 'png'))
@@ -225,6 +266,7 @@ export function apply(ctx, config = {}) {
       const options = args && typeof args === 'object' ? args : {}
       const resolved = await resolveRegion(options.region)
       const screen = await engine.screen()
+      const clamped = clampToScreen(resolved.rect, screen)
       const scale = clamp(options.scale ?? settings.defaultScale, 0.1, 1)
       const format = options.format === 'jpeg' || options.format === 'jpg' ? 'jpeg' : 'png'
       const quality = Math.round(clamp(options.quality ?? 82, 20, 100))
@@ -239,10 +281,10 @@ export function apply(ctx, config = {}) {
 
       const started = Date.now()
       const { width, height } = await engine.capture({
-        x: resolved.rect.x,
-        y: resolved.rect.y,
-        width: resolved.rect.width,
-        height: resolved.rect.height,
+        x: clamped.rect.x,
+        y: clamped.rect.y,
+        width: clamped.rect.width,
+        height: clamped.rect.height,
         scale,
         format,
         quality,
@@ -254,10 +296,11 @@ export function apply(ctx, config = {}) {
         path: outPath,
         width,
         height,
-        region: resolved.rect,
+        region: clamped.rect,
         scale,
         format,
         durationMs,
+        ...(clamped.clipped ? { clipped: true, requested: resolved.rect } : {}),
         ...(resolved.preset ? { label: resolved.preset } : {}),
       }
       if (screen && !screen.unknown && screen.width > 0) {
@@ -341,6 +384,7 @@ export function apply(ctx, config = {}) {
             required: ['x', 'y', 'width', 'height'],
           },
           removed: { type: 'boolean' },
+          warning: { type: 'string' },
         },
         required: ['status', 'action', 'presets'],
         additionalProperties: false,
@@ -355,6 +399,7 @@ export function apply(ctx, config = {}) {
         }
         if (value.region) lines.push(`${value.action === 'set' ? 'Saved' : 'Region'} ${describeRect(value.region)}`)
         if (value.action === 'remove') lines.push(value.removed ? 'Preset removed' : 'Preset did not exist')
+        if (value.warning) lines.push(`Warning: ${value.warning}`)
         if (value.presets.length === 0) {
           lines.push('No saved regions yet.')
         } else {
@@ -387,6 +432,9 @@ export function apply(ctx, config = {}) {
           : parseRectExpression(source)
         const saved = await store.set(name, rect, typeof options.note === 'string' ? options.note : undefined)
         value.region = { x: saved.x, y: saved.y, width: saved.width, height: saved.height }
+        if (screen && !screen.unknown && screen.width > 0 && !rectInside(saved, screen)) {
+          value.warning = `region extends outside the screen ${screen.width}x${screen.height}; captures of it are clipped`
+        }
       } else if (action === 'remove') {
         if (!name) throw new Error('name is required for action="remove"')
         value.removed = await store.remove(name)

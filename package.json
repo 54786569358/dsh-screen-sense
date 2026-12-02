@@ -1,7 +1,7 @@
 {
   "name": "dsh-screen-sense",
-  "version": "0.1.0",
-  "description": "Screen capture for DeepSeek Harness: let the agent see your screen, watch a fixed region, and read UI text. Windows, macOS and Linux.",
+  "version": "0.2.0",
+  "description": "Let the DeepSeek Harness agent actually see the screen: capture the whole display, a rectangle or a saved region as an image, and keep watching the same area turn after turn.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -19,7 +19,11 @@
     "locale/en.json",
     "locale/zh.json",
     "icon.svg",
+    "assets/icon.png",
+    "docs/workflow.svg",
     "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "engines": {
