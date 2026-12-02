@@ -60,22 +60,25 @@ still works and returns the file path plus the geometry.
 2. **Windows fallback** (plain Node host): a small GDI PowerShell script,
    spawned per capture. It is deliberately minimal — scripts that combine
    screen grabs with P/Invoke DPI calls are routinely blocked by antivirus
-   software (AMSI reports "This script contains malicious content"). This path
-   captures the *scaled* desktop on HiDPI displays.
+   software (AMSI reports "This script contains malicious content"). It still
+   honours `scale` and `format`, and on HiDPI displays it captures the scaled
+   desktop (logical pixels) rather than the physical framebuffer.
 3. **macOS / Linux fallback**: `screencapture`, `grim`, `maim` or ImageMagick.
 
 ## Coordinates
 
-`region` uses pixels from the top-left of the captured screen image:
+`region` uses logical pixels (the same numbers Windows itself reports, i.e. the
+display size divided by the scaling factor) from the top-left of the virtual
+desktop:
 
 - `"full"` — the whole primary display
 - `"x,y,width,height"` — a rectangle; `"120,80,900,600"` is also accepted
 - `"<name>"` — a region previously saved with `screen_regions`
 
-On the Electron path the coordinate space is the primary display in physical
-pixels. Multi-monitor setups: capture the primary display, or use the Windows
-fallback which works in virtual-desktop coordinates (negative values reach
-monitors left of or above the primary one).
+Coordinates stay valid whichever path took the picture, so a region saved with
+one fallback does not shift when the app later uses another. On the Electron
+path the crop is mapped to physical pixels before saving, so the returned image
+keeps full HiDPI sharpness while the geometry reported back stays logical.
 
 A good workflow for a new region: capture `full`, ask the model where the area
 is, save it with `screen_regions`, then capture that region from then on.
