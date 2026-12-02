@@ -219,6 +219,86 @@ export function apply(ctx, config = {}) {
     return value
   }
 
+  // ---------------------------------------------------------------------------
+  // /look — the composer-side entry point.
+  //
+  // The slash-command menu is the button: the user types "/" and picks “look”,
+  // drags a rectangle on the overlay, and the shot is admitted as a real user
+  // message (text + image block) through the session controller, so the model
+  // sees it without anybody asking the agent to “take a screenshot first”.
+  const captureIntoShots = async (rect, options = {}) => {
+    const screen = await engine.screen().catch(() => undefined)
+    const clamped = clampToScreen(rect, screen)
+    const scale = clamp(options.scale ?? settings.defaultScale, 0.1, 1)
+    const quality = Math.round(clamp(options.quality ?? 85, 20, 100))
+    const format = 'jpeg'
+    await mkdir(shotsDir, { recursive: true })
+    const outPath = join(shotsDir, `shot-${shotStamp()}.jpg`)
+    const started = Date.now()
+    const size = await engine.capture({
+      x: clamped.rect.x,
+      y: clamped.rect.y,
+      width: clamped.rect.width,
+      height: clamped.rect.height,
+      scale,
+      format,
+      quality,
+      outPath,
+    })
+    const data = await readFile(outPath)
+    void pruneShots()
+    return {
+      path: outPath,
+      width: size.width,
+      height: size.height,
+      rect: clamped.rect,
+      clipped: clamped.clipped,
+      durationMs: Date.now() - started,
+      base64: data.toString('base64'),
+    }
+  }
+
+  const runLook = async (invocation, config = {}) => {
+    const sessionId = invocation?.agent?.id
+    if (!sessionId) throw new Error('取景需要在一个会话里使用：请在对话框输入 /look')
+    const controller = ctx.get('sessionController')
+    if (!controller || typeof controller.prompt !== 'function') {
+      throw new Error('这个 Harness 版本没有 sessionController 服务，无法把截图直接发到对话框；请改用 screen_pick 工具')
+    }
+
+    const rect = await engine.pick({ timeoutSec: 120 })
+    const shot = await captureIntoShots(rect)
+    const requestedName = typeof config.name === 'string' && config.name.trim() ? config.name.trim() : ''
+    if (requestedName) {
+      try {
+        await store.set(requestedName, shot.rect)
+      } catch {
+        // saving the preset is a convenience, not part of the capture contract
+      }
+    }
+
+    const label = requestedName ? `预设 ${requestedName}：` : ''
+    const caption =
+      `【屏幕截图】${label}${describeRect(shot.rect)} → ${shot.width}x${shot.height}` +
+      `${shot.clipped ? '（已裁剪到屏幕内）' : ''}\n` +
+      `文件：${shot.path}`
+
+    await controller.prompt(
+      {
+        requestId: crypto.randomUUID(),
+        sessionId,
+        mode: 'queue',
+        content: [
+          { type: 'image', mediaType: 'image/jpeg', data: shot.base64, name: basename(shot.path) },
+          { type: 'text', text: caption },
+        ],
+      },
+      invocation?.signal ?? new AbortController().signal,
+    )
+
+    return `已把 ${shot.width}x${shot.height} 的截图发到对话（${shot.durationMs}ms）`
+  }
+
   const captureTool = {
     name: 'screen_capture',
     description:
@@ -604,5 +684,28 @@ export function apply(ctx, config = {}) {
       }
       engine.dispose()
     }
+  })
+
+  // The command shows up in the "/" menu, which is the composer-side button: no
+  // client bundle, no RPC bridge, and the shot still reaches the model as a
+  // normal user message.
+  ctx.inject(['commands'], (scope) => {
+    if (typeof scope.commands?.register !== 'function') return
+    scope.commands.register({
+      definitionId: 'dsh-screen-sense',
+      name: 'look',
+      description: '框选屏幕区域，把这一块直接作为消息发进对话（可带预设名）',
+      handler: async (invocation) => {
+        const name = typeof invocation?.rawInput === 'string' ? invocation.rawInput.trim() : ''
+        try {
+          const text = await runLook(invocation, { name })
+          return { kind: 'success', text }
+        } catch (error) {
+          const message = String(error?.message ?? error)
+          if (/cancel|timed out|timeout/i.test(message)) return { kind: 'error', text: '已取消取景' }
+          return { kind: 'error', text: message }
+        }
+      },
+    })
   })
 }

@@ -2,6 +2,18 @@
 
 所有值得注意的改动都会记在这里。版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 0.4.0 — 2026-12-02
+
+### 新增
+
+- `/look` 斜杠命令：在对话框输入 `/` 选 **look**，弹出遮罩拖框，松手即把这一块作为 **图片 + 说明** 的用户消息发进当前会话（走 `sessionController.prompt`，`mode: "queue"`），模型下一轮直接看到，不必先由 Agent 调工具
+- `/look <预设名>`：同一次动作顺便把区域存成预设
+- 取消语义：Esc 或 120 秒超时返回"已取消取景"，不会卡住对话框；宿主缺少 `sessionController` 时给出明确替代建议（用 `screen_pick`）
+
+### 实现
+
+- 命令注册走 `ctx.inject(['commands'], scope => scope.commands.register({...}))`，只在宿主提供 commands 服务时生效；截图由内部 `captureIntoShots` 落盘后以 base64 进入 `content` 的 `image` 块
+
 ## 0.3.0 — 2026-12-02
 
 ### 新增

@@ -60,6 +60,7 @@ Returns the file path, the captured size, the region actually used, the screen s
 
 ## Typical flows
 
+0. **The user starts it.** Type `/` in the composer and pick **look**, drag a rectangle, release: that area arrives in the conversation as a user message (image plus a caption with coordinates, size and file path), so the model sees it next turn. `/look logs` also saves the rectangle as the preset `logs`. Esc or 120 s of inactivity cancels cleanly.
 1. **Whole screen first.** `screen_capture(scale=0.5)` to find the layout, then zoom into a rectangle.
 2. **Read a panel.** `screen_capture(region="120,80,900,600", format="png")`. Smaller region, more detail per token.
 3. **Watch one area across turns.** `screen_regions(set, name="chat", region="0,120,900,700")`, then `screen_capture(region="chat")` every turn. Coordinates are computed once.
