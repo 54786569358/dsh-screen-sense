@@ -1,0 +1,55 @@
+{
+  "name": "dsh-screen-sense",
+  "version": "0.1.0",
+  "description": "Screen capture for DeepSeek Harness: let the agent see your screen, watch a fixed region, and read UI text. Windows, macOS and Linux.",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib/capture.js",
+    "lib/presets.js",
+    "lib/win-capture.ps1",
+    "cordis.patch.yml",
+    "locale/en.json",
+    "locale/zh.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "deepseek",
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "screenshot",
+    "screen-capture",
+    "vision",
+    "multimodal",
+    "ui-automation",
+    "cordis"
+  ],
+  "author": "Yan_jiang",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/54786569358/dsh-screen-sense.git"
+  },
+  "bugs": {
+    "url": "https://github.com/54786569358/dsh-screen-sense/issues"
+  },
+  "homepage": "https://github.com/54786569358/dsh-screen-sense#readme",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

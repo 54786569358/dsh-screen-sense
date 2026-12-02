@@ -1,0 +1,11 @@
+# dsh-screen-sense — screen capture tools (screen_capture / screen_regions)
+# Runs in the Host only: no client half, no settings page.
+#
+# Optional row config:
+#   keepShots: 40        # timestamped screenshots kept in <DSH home>/screen-sense/shots
+#   defaultScale: 1      # 0.1-1, applied when the tool call does not pass scale
+#   emitImages: true     # false = return the file path only, never attach an image
+- insert:
+    - id: screen-sense
+      name: dsh-screen-sense
+      config: {}

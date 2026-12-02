@@ -1,0 +1,420 @@
+// dsh-screen-sense — screen capture tools for DeepSeek Harness agents.
+//
+// Two model-facing tools:
+//   screen_capture  capture the screen (or a named/rectangular region) and hand
+//                   the picture back to the model as an image block
+//   screen_regions  list / set / remove named capture regions ("presets")
+//
+// Every capture is also written to disk so the user can open the original.
+
+import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { basename, join, resolve as resolvePath } from 'node:path'
+
+import { ScreenCapture } from './lib/capture.js'
+import { PresetStore, stateRoot } from './lib/presets.js'
+
+export const name = 'screen-sense'
+export const inject = ['tools']
+
+const FULL_ALIASES = new Set(['full', 'screen', 'all', 'desktop', 'everything'])
+
+function clamp(value, minimum, maximum) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return minimum
+  return Math.min(maximum, Math.max(minimum, number))
+}
+
+function parseRectExpression(expression) {
+  const text = String(expression ?? '').trim()
+  if (!text) throw new Error('region is empty')
+  const numbers = text
+    .replace(/[×xX*]/g, ',')
+    .replace(/[;,\s]+/g, ',')
+    .split(',')
+    .filter((part) => part.length > 0)
+    .map((part) => Number(part))
+  if (numbers.length !== 4 || numbers.some((value) => !Number.isFinite(value))) {
+    throw new Error(`cannot read region "${text}": use "full" or "x,y,width,height" (for example "120,80,900,600")`)
+  }
+  const [x, y, width, height] = numbers.map((value) => Math.round(value))
+  if (width <= 0 || height <= 0) throw new Error('region width and height must be positive')
+  if (width > 30000 || height > 30000) throw new Error('region is larger than any screen')
+  return { x, y, width, height }
+}
+
+function fullRect(screen) {
+  if (!screen || screen.unknown || !(screen.width > 0) || !(screen.height > 0)) {
+    throw new Error('screen bounds are not known yet: capture "full" once on Windows, or pass an explicit x,y,width,height')
+  }
+  return { x: screen.x, y: screen.y, width: screen.width, height: screen.height }
+}
+
+function describeRect(rect) {
+  return `${rect.x},${rect.y} ${rect.width}x${rect.height}`
+}
+
+async function canEmitImages(ctx, exec) {
+  try {
+    const llm = ctx.get('llm')
+    if (!llm || typeof llm.resolveModelInfo !== 'function') return true
+    const agent = exec?.agent
+    const header = agent?.session?.requestHeader ? await agent.session.requestHeader() : undefined
+    const config = header?.config ?? agent?.options ?? {}
+    if (typeof config.provider !== 'string' || typeof config.model !== 'string') return true
+    const info = await llm.resolveModelInfo(config.provider, config.model, exec.signal)
+    const modalities = info?.inputModalities
+    if (!Array.isArray(modalities) || modalities.length === 0) return true
+    return modalities.includes('image')
+  } catch {
+    // Unknown route metadata is not a reason to withhold the picture.
+    return true
+  }
+}
+
+function shotStamp(date = new Date()) {
+  const pad = (value, width = 2) => String(value).padStart(width, '0')
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}-${pad(date.getMilliseconds(), 3)}`
+}
+
+function normalizeSettings(config) {
+  const source = config && typeof config === 'object' ? config : {}
+  return {
+    keepShots: Math.round(clamp(source.keepShots ?? 40, 1, 500)),
+    defaultScale: clamp(source.defaultScale ?? 1, 0.1, 1),
+    emitImages: source.emitImages !== false,
+  }
+}
+
+export function apply(ctx, config = {}) {
+  const settings = normalizeSettings(config)
+  const engine = new ScreenCapture()
+  const store = new PresetStore()
+  const shotsDir = join(stateRoot(), 'shots')
+
+  const resolveRegion = async (expression) => {
+    const text = String(expression ?? '').trim()
+    if (!text || FULL_ALIASES.has(text.toLowerCase())) {
+      return { rect: fullRect(await engine.screen()), label: 'full' }
+    }
+    const preset = await store.get(text).catch(() => undefined)
+    if (preset) {
+      return { rect: { x: preset.x, y: preset.y, width: preset.width, height: preset.height }, label: preset.name, preset: preset.name }
+    }
+    return { rect: parseRectExpression(text), label: text }
+  }
+
+  const pruneShots = async () => {
+    try {
+      const names = (await readdir(shotsDir)).filter((file) => file.startsWith('shot-')).sort()
+      const excess = names.length - settings.keepShots
+      for (let index = 0; index < excess; index += 1) {
+        await rm(join(shotsDir, names[index]), { force: true })
+      }
+    } catch {
+      // housekeeping only
+    }
+  }
+
+  const captureTool = {
+    name: 'screen_capture',
+    description:
+      'Take a screenshot of this computer and return it as an image you can see. Use it when the user asks what is on their screen, points at a window or app, wants UI text read, or wants the same fixed area checked again later. ' +
+      'Coordinates are physical pixels from the top-left of the virtual desktop (negative values reach monitors left of or above the primary one). ' +
+      'Pass region="full" for the whole desktop, region="x,y,width,height" for a rectangle, or region="<name>" for a region saved with screen_regions. ' +
+      'Screenshots are always written to disk; the returned path can be shared or opened by the user.',
+    parameters: {
+      type: 'object',
+      properties: {
+        region: {
+          type: 'string',
+          description: 'What to capture: "full" (default), "x,y,width,height", or a preset name saved by screen_regions.',
+        },
+        scale: {
+          type: 'number',
+          description: 'Downscale factor between 0.1 and 1 applied before saving (1 = native pixels). Smaller is cheaper and usually enough to read text.',
+        },
+        format: {
+          type: 'string',
+          enum: ['png', 'jpeg'],
+          description: 'Image format. png is lossless and best for text; jpeg is smaller for photos and dense UI.',
+        },
+        quality: {
+          type: 'integer',
+          description: 'JPEG quality 20-100 (ignored for png). Default 82.',
+        },
+        delayMs: {
+          type: 'integer',
+          description: 'Wait this long before capturing, for example to let a menu finish opening.',
+        },
+        savePath: {
+          type: 'string',
+          description: 'Absolute file path for the screenshot. Defaults to a timestamped file in the screen-sense shots folder.',
+        },
+      },
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          width: { type: 'integer' },
+          height: { type: 'integer' },
+          region: {
+            type: 'object',
+            properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+            required: ['x', 'y', 'width', 'height'],
+          },
+          screen: {
+            type: 'object',
+            properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+            required: ['x', 'y', 'width', 'height'],
+          },
+          label: { type: 'string' },
+          scale: { type: 'number' },
+          format: { type: 'string' },
+          durationMs: { type: 'integer' },
+          image: {
+            type: 'object',
+            properties: {
+              attachmentId: { type: 'string' },
+              mediaType: { type: 'string' },
+              bytes: { type: 'integer' },
+              width: { type: 'integer' },
+              height: { type: 'integer' },
+              name: { type: 'string' },
+            },
+            required: ['attachmentId', 'mediaType', 'bytes', 'width', 'height'],
+          },
+        },
+        required: ['path', 'width', 'height'],
+        additionalProperties: false,
+      },
+      presentationMeta(args, value) {
+        return { path: value.path }
+      },
+      render(args, value) {
+        const parts = [`Screenshot ${value.width}x${value.height} px`]
+        if (value.region) parts.push(`region ${describeRect(value.region)}`)
+        if (value.screen && value.screen.width > 0) parts.push(`screen ${value.screen.width}x${value.screen.height}`)
+        if (value.scale && value.scale !== 1) parts.push(`scale ${value.scale}`)
+        parts.push(String(value.format ?? 'png'))
+        if (typeof value.durationMs === 'number') parts.push(`${value.durationMs} ms`)
+        parts.push(value.path)
+        const blocks = [{ type: 'text', text: parts.join(' | ') }]
+        const image = value.image
+        if (image && typeof image.attachmentId === 'string') {
+          blocks.push({
+            type: 'image',
+            attachment: {
+              attachmentId: image.attachmentId,
+              mediaType: image.mediaType,
+              bytes: image.bytes,
+              width: image.width,
+              height: image.height,
+              ...(image.name ? { name: image.name } : {}),
+            },
+          })
+        }
+        return blocks
+      },
+    },
+    timeoutMs: 90000,
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const options = args && typeof args === 'object' ? args : {}
+      const resolved = await resolveRegion(options.region)
+      const screen = await engine.screen()
+      const scale = clamp(options.scale ?? settings.defaultScale, 0.1, 1)
+      const format = options.format === 'jpeg' || options.format === 'jpg' ? 'jpeg' : 'png'
+      const quality = Math.round(clamp(options.quality ?? 82, 20, 100))
+      const delayMs = Math.round(clamp(options.delayMs ?? 0, 0, 15000))
+      if (delayMs > 0) await new Promise((done) => setTimeout(done, delayMs))
+
+      await mkdir(shotsDir, { recursive: true })
+      const outPath =
+        typeof options.savePath === 'string' && options.savePath.trim()
+          ? resolvePath(options.savePath.trim())
+          : join(shotsDir, `shot-${shotStamp()}.${format === 'jpeg' ? 'jpg' : 'png'}`)
+
+      const started = Date.now()
+      const { width, height } = await engine.capture({
+        x: resolved.rect.x,
+        y: resolved.rect.y,
+        width: resolved.rect.width,
+        height: resolved.rect.height,
+        scale,
+        format,
+        quality,
+        outPath,
+      })
+      const durationMs = Date.now() - started
+
+      const value = {
+        path: outPath,
+        width,
+        height,
+        region: resolved.rect,
+        scale,
+        format,
+        durationMs,
+        ...(resolved.preset ? { label: resolved.preset } : {}),
+      }
+      if (screen && !screen.unknown && screen.width > 0) {
+        value.screen = { x: screen.x, y: screen.y, width: screen.width, height: screen.height }
+      }
+
+      if (settings.emitImages && (await canEmitImages(ctx, exec))) {
+        const attachments = ctx.get('attachments')
+        if (attachments && typeof attachments.saveImage === 'function') {
+          try {
+            const data = await readFile(outPath)
+            const ref = await attachments.saveImage({
+              data: new Uint8Array(data),
+              mediaType: format === 'jpeg' ? 'image/jpeg' : 'image/png',
+              name: basename(outPath),
+            })
+            value.image = {
+              attachmentId: ref.attachmentId,
+              mediaType: ref.mediaType,
+              bytes: ref.bytes,
+              width: ref.width,
+              height: ref.height,
+              ...(ref.name ? { name: ref.name } : {}),
+            }
+          } catch {
+            // The file on disk is authoritative; a failed attachment only costs the inline picture.
+          }
+        }
+      }
+
+      void pruneShots()
+      return value
+    },
+  }
+
+  const regionsTool = {
+    name: 'screen_regions',
+    description:
+      'Manage named capture regions for screen_capture. action="list" shows saved regions and the current screen bounds; action="set" saves a rectangle under a name (region="x,y,width,height" or another preset name, plus optional note); action="remove" deletes one. ' +
+      'Presets let the agent watch the same part of the screen across turns without recomputing coordinates.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'set', 'remove'], description: 'What to do.' },
+        name: { type: 'string', description: 'Preset name: 1-40 characters of letters, digits, dot, dash or underscore. Required for set and remove.' },
+        region: { type: 'string', description: 'For set: the rectangle as "x,y,width,height" (physical pixels) or the name of another preset to copy.' },
+        note: { type: 'string', description: 'Optional human note stored with the preset.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          status: { type: 'string' },
+          action: { type: 'string' },
+          presets: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                x: { type: 'integer' },
+                y: { type: 'integer' },
+                width: { type: 'integer' },
+                height: { type: 'integer' },
+                note: { type: 'string' },
+              },
+              required: ['name', 'x', 'y', 'width', 'height'],
+            },
+          },
+          region: {
+            type: 'object',
+            properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+            required: ['x', 'y', 'width', 'height'],
+          },
+          screen: {
+            type: 'object',
+            properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+            required: ['x', 'y', 'width', 'height'],
+          },
+          removed: { type: 'boolean' },
+        },
+        required: ['status', 'action', 'presets'],
+        additionalProperties: false,
+      },
+      render(args, value) {
+        const lines = []
+        const screen = value.screen
+        if (screen && screen.width > 0) {
+          lines.push(`Screen ${screen.width}x${screen.height} at ${screen.x},${screen.y}`)
+        } else {
+          lines.push('Screen bounds unknown on this platform')
+        }
+        if (value.region) lines.push(`${value.action === 'set' ? 'Saved' : 'Region'} ${describeRect(value.region)}`)
+        if (value.action === 'remove') lines.push(value.removed ? 'Preset removed' : 'Preset did not exist')
+        if (value.presets.length === 0) {
+          lines.push('No saved regions yet.')
+        } else {
+          lines.push(`Saved regions (${value.presets.length}):`)
+          for (const preset of value.presets) {
+            lines.push(`- ${preset.name}: ${describeRect(preset)}${preset.note ? ` (${preset.note})` : ''}`)
+          }
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    timeoutMs: 20000,
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const options = args && typeof args === 'object' ? args : {}
+      const action = String(options.action ?? '').trim().toLowerCase()
+      const name = typeof options.name === 'string' ? options.name.trim() : ''
+      const screen = await engine.screen().catch(() => undefined)
+      const value = { status: 'ok', action, presets: [] }
+
+      if (action === 'set') {
+        if (!name) throw new Error('name is required for action="set"')
+        if (typeof options.region !== 'string' || !options.region.trim()) {
+          throw new Error('region is required for action="set"')
+        }
+        const source = options.region.trim()
+        const existing = await store.get(source).catch(() => undefined)
+        const rect = existing
+          ? { x: existing.x, y: existing.y, width: existing.width, height: existing.height }
+          : parseRectExpression(source)
+        const saved = await store.set(name, rect, typeof options.note === 'string' ? options.note : undefined)
+        value.region = { x: saved.x, y: saved.y, width: saved.width, height: saved.height }
+      } else if (action === 'remove') {
+        if (!name) throw new Error('name is required for action="remove"')
+        value.removed = await store.remove(name)
+        if (!value.region) delete value.region
+      } else if (action !== 'list') {
+        throw new Error(`unknown action "${action}": use list, set or remove`)
+      }
+
+      value.presets = await store.list()
+      if (screen && !screen.unknown && screen.width > 0) {
+        value.screen = { x: screen.x, y: screen.y, width: screen.width, height: screen.height }
+      }
+      if (action === 'remove') delete value.region
+      return value
+    },
+  }
+
+  ctx.effect(() => {
+    const disposers = [ctx.tools.register(captureTool), ctx.tools.register(regionsTool)]
+    return () => {
+      for (const dispose of disposers) {
+        try {
+          dispose()
+        } catch {
+          // ignore double dispose
+        }
+      }
+      engine.dispose()
+    }
+  })
+}
