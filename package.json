@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "dsh-screen-sense",
   "version": "0.4.0",
   "description": "Let the DeepSeek Harness agent actually see the screen: capture the whole display, a rectangle, a saved region or a mouse-dragged box as an image, and keep watching the same area turn after turn.",

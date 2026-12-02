@@ -7,7 +7,7 @@
 //
 // Every capture is also written to disk so the user can open the original.
 
-import { mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { basename, join, resolve as resolvePath } from 'node:path'
 
 import { ScreenCapture } from './lib/capture.js'
@@ -15,6 +15,8 @@ import { PresetStore, stateRoot } from './lib/presets.js'
 
 export const name = 'screen-sense'
 export const inject = ['tools']
+
+const PLUGIN_VERSION = '0.4.0'
 
 const FULL_ALIASES = new Set(['full', 'screen', 'all', 'desktop', 'everything'])
 
@@ -117,6 +119,21 @@ export function apply(ctx, config = {}) {
   const engine = new ScreenCapture()
   const store = new PresetStore()
   const shotsDir = join(stateRoot(), 'shots')
+
+  // Diagnostics: record which build the host actually mounted, so a stale
+  // running process is visible instead of guessed at.
+  void (async () => {
+    try {
+      const root = stateRoot()
+      await mkdir(root, { recursive: true })
+      await appendFile(
+        join(root, 'boot.jsonl'),
+        `${JSON.stringify({ at: new Date().toISOString(), version: PLUGIN_VERSION, phase: 'apply', pid: process.pid })}\n`,
+      )
+    } catch {
+      // diagnostics only
+    }
+  })()
 
   const resolveRegion = async (expression) => {
     const text = String(expression ?? '').trim()
@@ -689,9 +706,22 @@ export function apply(ctx, config = {}) {
   // The command shows up in the "/" menu, which is the composer-side button: no
   // client bundle, no RPC bridge, and the shot still reaches the model as a
   // normal user message.
+  const logBoot = (entry) => {
+    void (async () => {
+      try {
+        await appendFile(join(stateRoot(), 'boot.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), version: PLUGIN_VERSION, ...entry })}\n`)
+      } catch {
+        // diagnostics only
+      }
+    })()
+  }
+
   const registerLookCommand = (scope) => {
     try {
-      if (typeof scope?.commands?.register !== 'function') return
+      if (typeof scope?.commands?.register !== 'function') {
+        logBoot({ phase: 'commands-missing' })
+        return
+      }
       scope.commands.register({
         definitionId: 'dsh-screen-sense',
         name: 'look',
@@ -708,7 +738,9 @@ export function apply(ctx, config = {}) {
           }
         },
       })
-    } catch {
+      logBoot({ phase: 'command-registered', command: 'look' })
+    } catch (error) {
+      logBoot({ phase: 'command-failed', error: String(error?.message ?? error) })
       // a host without the commands service keeps the three tools working
     }
   }
