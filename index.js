@@ -17,7 +17,7 @@ import { PresetStore, stateRoot } from './lib/presets.js'
 export const name = 'screen-sense'
 export const inject = ['tools']
 
-const PLUGIN_VERSION = '0.5.0'
+const PLUGIN_VERSION = '0.5.1'
 
 const FULL_ALIASES = new Set(['full', 'screen', 'all', 'desktop', 'everything'])
 
