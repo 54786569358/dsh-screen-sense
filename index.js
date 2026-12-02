@@ -322,7 +322,26 @@ export function apply(ctx, config = {}) {
   // message into the session only when the pixels changed (or every tick, if the
   // caller asked for that). The watcher lives in the host process, so it keeps
   // running while the user is just looking at the screen.
+  // Reloading the bundle swaps the module instance, so a plain Map would leave
+  // the previous instance's timers running with no way to stop them. The registry
+  // is anchored on a process-wide symbol: a fresh instance adopts nothing and
+  // silences whatever the outgoing one left behind.
+  const WATCHER_REGISTRY = Symbol.for('dsh.screen-sense.watchers@1')
+  const staleWatchers = globalThis[WATCHER_REGISTRY]
+  if (staleWatchers instanceof Map) {
+    for (const stale of staleWatchers.values()) {
+      try {
+        stale.stopped = true
+        if (stale.timer) clearInterval(stale.timer)
+        stale.timer = undefined
+      } catch {
+        // best effort
+      }
+    }
+    staleWatchers.clear()
+  }
   const watchers = new Map()
+  globalThis[WATCHER_REGISTRY] = watchers
 
   const watcherKey = (sessionId, label) => `${sessionId}::${String(label).toLowerCase()}`
 
