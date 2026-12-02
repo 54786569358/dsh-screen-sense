@@ -10,6 +10,8 @@
 - `/watch stop [名字]` 停止、`/watch` 或 `/watch list` 查看在跑的观察任务；默认 5 秒间隔、最多 40 帧后自动停
 - 新工具 `screen_watch`（`action: start | stop | list`），让 Agent 自己也能开始/结束观察，并能在 `everyFrame`、`intervalSec`、`maxFrames` 上做选择
 - 变化判定用 0.25 缩放探针帧的 sha1（同一画面在 PNG 下字节一致），命中变化才抓发全质量帧，避免无意义刷屏
+- Electron 路径下改用 `probe()` 直接取 **原始像素**（`nativeImage.toBitmap()`），按"差异像素占比"判定：默认 0.5% 以下视为噪声（闪烁光标、时钟、转圈动画都不会再触发推送），可用 `minChangeRatio` 调整
+- 基线只在真正推送后更新，因此短暂的开关菜单不会被算成两次变化；说明文字会带上"约 N% 像素"
 
 ### 行为
 

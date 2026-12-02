@@ -326,7 +326,18 @@ export function apply(ctx, config = {}) {
 
   const watcherKey = (sessionId, label) => `${sessionId}::${String(label).toLowerCase()}`
 
-  const fingerprint = async (rect) => {
+  // A probe is a tiny frame used only for comparison: the Electron path hands
+  // back raw pixels, so a blinking cursor or a clock tick can be told apart from
+  // a real change by counting how many pixels actually differ.
+  const probeFrame = async (rect) => {
+    if (typeof engine.probe === 'function') {
+      try {
+        const probe = await engine.probe({ x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale: 0.2 })
+        if (probe && probe.width > 0 && probe.height > 0) return { kind: 'bitmap', width: probe.width, height: probe.height, data: probe.data }
+      } catch {
+        // fall back to hashing captured files
+      }
+    }
     await mkdir(shotsDir, { recursive: true })
     const probePath = join(shotsDir, `probe-${randomUUID()}.png`)
     try {
@@ -341,10 +352,32 @@ export function apply(ctx, config = {}) {
         outPath: probePath,
       })
       const data = await readFile(probePath)
-      return createHash('sha1').update(data).digest('hex')
+      return { kind: 'hash', hash: createHash('sha1').update(data).digest('hex') }
     } finally {
       await rm(probePath, { force: true })
     }
+  }
+
+  const changeRatio = (previous, next) => {
+    if (!previous || !next || previous.kind !== next.kind) return 1
+    if (previous.kind === 'hash') return previous.hash === next.hash ? 0 : 1
+    if (previous.width !== next.width || previous.height !== next.height) return 1
+    const before = previous.data
+    const after = next.data
+    const length = Math.min(before.length, after.length)
+    const pixels = Math.floor(length / 4)
+    if (pixels <= 0) return 1
+    let changed = 0
+    for (let index = 0; index + 3 < length; index += 4) {
+      if (
+        Math.abs(before[index] - after[index]) > 12 ||
+        Math.abs(before[index + 1] - after[index + 1]) > 12 ||
+        Math.abs(before[index + 2] - after[index + 2]) > 12
+      ) {
+        changed += 1
+      }
+    }
+    return changed / pixels
   }
 
   const watcherSummary = (watcher) =>
@@ -394,13 +427,15 @@ export function apply(ctx, config = {}) {
     if (!watcher || watcher.stopped || watcher.busy) return
     watcher.busy = true
     try {
-      const hash = await fingerprint(watcher.rect)
-      const changed = hash !== watcher.lastHash
+      const probe = await probeFrame(watcher.rect)
+      const ratio = changeRatio(watcher.baseline, probe)
+      const changed = ratio >= watcher.minChangeRatio
       if (!changed && !watcher.always) return
-      watcher.lastHash = hash
       const shot = await captureIntoShots(watcher.rect, { scale: 0.6, quality: 78 })
       watcher.pushes += 1
-      await pushFrame(watcher, shot, changed ? '画面有变化' : '定时帧')
+      const note = changed ? `画面有变化（约 ${(ratio * 100).toFixed(1)}% 像素）` : '定时帧'
+      await pushFrame(watcher, shot, note)
+      watcher.baseline = probe
       if (watcher.pushes >= watcher.maxPushes) stopWatcher(watcher)
     } catch {
       watcher.errors += 1
@@ -430,11 +465,12 @@ export function apply(ctx, config = {}) {
       intervalSec: Math.round(clamp(options.intervalSec ?? 5, 1, 300)),
       always: options.always === true,
       maxPushes: Math.round(clamp(options.maxPushes ?? 40, 1, 500)),
+      minChangeRatio: clamp(options.minChangeRatio ?? 0.005, 0, 1),
       pushes: 0,
       errors: 0,
       busy: false,
       stopped: false,
-      lastHash: undefined,
+      baseline: undefined,
       startedAt: Date.now(),
       timer: undefined,
     }
@@ -443,7 +479,7 @@ export function apply(ctx, config = {}) {
     const first = await captureIntoShots(watcher.rect, { scale: 0.6, quality: 78 })
     watcher.pushes = 1
     await pushFrame(watcher, first, '开始观察')
-    watcher.lastHash = await fingerprint(watcher.rect)
+    watcher.baseline = await probeFrame(watcher.rect)
     watcher.timer = setInterval(() => {
       void tickWatcher(watcher)
     }, watcher.intervalSec * 1000)
@@ -887,6 +923,10 @@ export function apply(ctx, config = {}) {
           type: 'number',
           description: 'Stop automatically after this many pushed frames (1-500, default 40).',
         },
+        minChangeRatio: {
+          type: 'number',
+          description: 'Ignore changes smaller than this fraction of pixels (0-1, default 0.005 = 0.5%), so a blinking cursor, a clock or a caret does not wake the model on every tick.',
+        },
         label: { type: 'string', description: 'Optional label for the watcher and for later stop calls.' },
       },
       required: ['action'],
@@ -978,6 +1018,7 @@ export function apply(ctx, config = {}) {
         intervalSec: args?.intervalSec,
         always: args?.everyFrame === true,
         maxPushes: args?.maxFrames,
+        minChangeRatio: args?.minChangeRatio,
         label: typeof args?.label === 'string' && args.label.trim() ? args.label.trim() : undefined,
       })
       value.label = watcher.label
