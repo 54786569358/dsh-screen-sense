@@ -9,6 +9,7 @@
 
 import { appendFile, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { basename, join, resolve as resolvePath } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { ScreenCapture } from './lib/capture.js'
 import { PresetStore, stateRoot } from './lib/presets.js'
@@ -16,7 +17,7 @@ import { PresetStore, stateRoot } from './lib/presets.js'
 export const name = 'screen-sense'
 export const inject = ['tools']
 
-const PLUGIN_VERSION = '0.4.0'
+const PLUGIN_VERSION = '0.5.0'
 
 const FULL_ALIASES = new Set(['full', 'screen', 'all', 'desktop', 'everything'])
 
@@ -314,6 +315,167 @@ export function apply(ctx, config = {}) {
     )
 
     return `已把 ${shot.width}x${shot.height} 的截图发到对话（${shot.durationMs}ms）`
+  }
+
+  // ---------------------------------------------------------------------------
+  // Continuous watching: re-capture a fixed rectangle on an interval and push a
+  // message into the session only when the pixels changed (or every tick, if the
+  // caller asked for that). The watcher lives in the host process, so it keeps
+  // running while the user is just looking at the screen.
+  const watchers = new Map()
+
+  const watcherKey = (sessionId, label) => `${sessionId}::${String(label).toLowerCase()}`
+
+  const fingerprint = async (rect) => {
+    await mkdir(shotsDir, { recursive: true })
+    const probePath = join(shotsDir, `probe-${randomUUID()}.png`)
+    try {
+      await engine.capture({
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        scale: 0.25,
+        format: 'png',
+        quality: 80,
+        outPath: probePath,
+      })
+      const data = await readFile(probePath)
+      return createHash('sha1').update(data).digest('hex')
+    } finally {
+      await rm(probePath, { force: true })
+    }
+  }
+
+  const watcherSummary = (watcher) =>
+    `${watcher.label}：${describeRect(watcher.rect)}，每 ${watcher.intervalSec}s 抓一次（${watcher.always ? '每帧都发' : '画面变化才发'}），已发 ${watcher.pushes}/${watcher.maxPushes}`
+
+  const stopWatcher = (watcher) => {
+    if (!watcher) return false
+    watcher.stopped = true
+    if (watcher.timer) clearInterval(watcher.timer)
+    watcher.timer = undefined
+    return watchers.delete(watcher.key)
+  }
+
+  const pushFrame = async (watcher, shot, note) => {
+    const controller = ctx.get('sessionController')
+    if (!controller || typeof controller.prompt !== 'function') {
+      throw new Error('这个 Harness 版本没有 sessionController 服务，无法把截图推送到对话框')
+    }
+    const caption =
+      `【持续观察·${watcher.label}】第 ${watcher.pushes} 帧 · ${describeRect(shot.rect)} → ${shot.width}x${shot.height}` +
+      `${note ? ` · ${note}` : ''}\n文件：${shot.path}`
+    await controller.prompt(
+      {
+        requestId: randomUUID(),
+        sessionId: watcher.sessionId,
+        mode: 'queue',
+        content: [
+          { type: 'image', mediaType: 'image/jpeg', data: shot.base64, name: basename(shot.path) },
+          { type: 'text', text: caption },
+        ],
+      },
+      new AbortController().signal,
+    )
+  }
+
+  const tickWatcher = async (watcher) => {
+    if (!watcher || watcher.stopped || watcher.busy) return
+    watcher.busy = true
+    try {
+      const hash = await fingerprint(watcher.rect)
+      const changed = hash !== watcher.lastHash
+      if (!changed && !watcher.always) return
+      watcher.lastHash = hash
+      const shot = await captureIntoShots(watcher.rect, { scale: 0.6, quality: 78 })
+      watcher.pushes += 1
+      await pushFrame(watcher, shot, changed ? '画面有变化' : '定时帧')
+      if (watcher.pushes >= watcher.maxPushes) stopWatcher(watcher)
+    } catch {
+      watcher.errors += 1
+      if (watcher.errors >= 3) stopWatcher(watcher)
+    } finally {
+      watcher.busy = false
+    }
+  }
+
+  const startWatcher = async (sessionId, expression, options = {}) => {
+    if (!sessionId) throw new Error('持续观察需要在一个会话里启动：请在对话框输入 /watch')
+    const resolved = await resolveRegion(expression)
+    const screen = await engine.screen().catch(() => undefined)
+    const clamped = clampToScreen(resolved.rect, screen)
+    if (!(clamped.rect.width >= 5 && clamped.rect.height >= 5)) throw new Error('观察区域太小，至少 5x5 像素')
+
+    const label = String(options.label ?? resolved.label ?? 'full')
+    const key = watcherKey(sessionId, label)
+    const previous = watchers.get(key)
+    if (previous) stopWatcher(previous)
+
+    const watcher = {
+      key,
+      sessionId,
+      label,
+      rect: clamped.rect,
+      intervalSec: Math.round(clamp(options.intervalSec ?? 5, 1, 300)),
+      always: options.always === true,
+      maxPushes: Math.round(clamp(options.maxPushes ?? 40, 1, 500)),
+      pushes: 0,
+      errors: 0,
+      busy: false,
+      stopped: false,
+      lastHash: undefined,
+      startedAt: Date.now(),
+      timer: undefined,
+    }
+    watchers.set(key, watcher)
+
+    const first = await captureIntoShots(watcher.rect, { scale: 0.6, quality: 78 })
+    watcher.pushes = 1
+    await pushFrame(watcher, first, '开始观察')
+    watcher.lastHash = await fingerprint(watcher.rect)
+    watcher.timer = setInterval(() => {
+      void tickWatcher(watcher)
+    }, watcher.intervalSec * 1000)
+    if (typeof watcher.timer.unref === 'function') watcher.timer.unref()
+    return watcher
+  }
+
+  const listWatchers = (sessionId) => [...watchers.values()].filter((watcher) => watcher.sessionId === sessionId)
+
+  const stopWatchersFor = (sessionId, label) => {
+    const matching = [...watchers.values()].filter(
+      (watcher) => watcher.sessionId === sessionId && (!label || watcher.label.toLowerCase() === String(label).toLowerCase()),
+    )
+    for (const watcher of matching) stopWatcher(watcher)
+    return matching
+  }
+
+  // /watch parsing: "" or "list" → list; "stop [label]" → stop; otherwise
+  // "<region> [seconds] [every]" → start.
+  const runWatch = async (invocation, rawInput) => {
+    const sessionId = invocation?.agent?.id
+    if (!sessionId) throw new Error('持续观察需要在一个会话里使用：请在对话框输入 /watch')
+    const tokens = String(rawInput ?? '').trim().split(/\s+/).filter((token) => token.length > 0)
+    const head = (tokens[0] ?? '').toLowerCase()
+
+    if (tokens.length === 0 || head === 'list') {
+      const active = listWatchers(sessionId)
+      if (active.length === 0) return '当前没有持续观察任务。用法：/watch <预设名或 x,y,w,h> [秒数] [every]'
+      return ['当前持续观察任务：', ...active.map((watcher) => `- ${watcherSummary(watcher)}`)].join('\n')
+    }
+
+    if (head === 'stop') {
+      const stopped = stopWatchersFor(sessionId, tokens[1])
+      if (stopped.length === 0) return '没有匹配的观察任务。'
+      return stopped.map((watcher) => `已停止：${watcher.label}`).join('\n')
+    }
+
+    const always = tokens.includes('every') || tokens.includes('all')
+    const numeric = tokens.slice(1).filter((token) => /^\d+(\.\d+)?$/.test(token))
+    const intervalSec = numeric.length > 0 ? Number(numeric[0]) : 5
+    const watcher = await startWatcher(sessionId, tokens[0], { intervalSec, always, maxPushes: 40 })
+    return `已开始持续观察：${watcherSummary(watcher)}；停止用 /watch stop ${watcher.label}`
   }
 
   const captureTool = {
@@ -685,11 +847,141 @@ export function apply(ctx, config = {}) {
     },
   }
 
+  const watchTool = {
+    name: 'screen_watch',
+    description:
+      'Keep watching a fixed screen area over time instead of taking one snapshot. Start a watcher and every change in that area is captured again and pushed into this conversation as a fresh screenshot message, so you keep seeing an app, a chart, a build log or a game without asking the user to re-send anything. ' +
+      'action="start" needs a target (a preset name, "full", or "x,y,width,height"); the first frame is sent immediately. By default only frames whose pixels changed are pushed; pass everyFrame=true to receive one per interval. ' +
+      'action="stop" ends the watcher, action="list" reports the active ones. Watchers live in the host process and stop by themselves after maxFrames pushes, so remember to stop them when the user says they are done.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['start', 'stop', 'list'],
+          description: 'start a watcher, stop one, or list the active watchers of this session.',
+        },
+        target: {
+          type: 'string',
+          description: 'What to watch: "full", "x,y,width,height", or a preset name saved with screen_regions. Also the label used by action="stop" (omit it to stop all watchers of this session).',
+        },
+        intervalSec: {
+          type: 'number',
+          description: 'Seconds between checks (1-300, default 5). Each check only costs a small downscaled probe unless the pixels changed.',
+        },
+        everyFrame: {
+          type: 'boolean',
+          description: 'Push every interval even when nothing changed (default false: only changed frames are pushed).',
+        },
+        maxFrames: {
+          type: 'number',
+          description: 'Stop automatically after this many pushed frames (1-500, default 40).',
+        },
+        label: { type: 'string', description: 'Optional label for the watcher and for later stop calls.' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          status: { type: 'string' },
+          action: { type: 'string' },
+          label: { type: 'string' },
+          region: {
+            type: 'object',
+            properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+            required: ['x', 'y', 'width', 'height'],
+          },
+          intervalSec: { type: 'number' },
+          everyFrame: { type: 'boolean' },
+          maxFrames: { type: 'number' },
+          stopped: { type: 'array', items: { type: 'string' } },
+          watchers: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                label: { type: 'string' },
+                region: {
+                  type: 'object',
+                  properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+                  required: ['x', 'y', 'width', 'height'],
+                },
+                intervalSec: { type: 'number' },
+                everyFrame: { type: 'boolean' },
+                pushed: { type: 'integer' },
+                maxFrames: { type: 'integer' },
+              },
+              required: ['label', 'region', 'intervalSec', 'everyFrame', 'pushed', 'maxFrames'],
+            },
+          },
+        },
+        required: ['status', 'action'],
+        additionalProperties: false,
+      },
+      render(args, value) {
+        if (value.action === 'start') {
+          return `Watching ${describeRect(value.region)} every ${value.intervalSec}s (max ${value.maxFrames} frames, ${value.everyFrame ? 'every frame' : 'changes only'}). First frame is in the conversation.`
+        }
+        if (value.action === 'stop') {
+          return value.stopped.length === 0 ? 'No watcher matched.' : `Stopped: ${value.stopped.join(', ')}`
+        }
+        if (value.watchers.length === 0) return 'No active watchers.'
+        return value.watchers
+          .map((watcher) => `${watcher.label}: ${describeRect(watcher.region)} every ${watcher.intervalSec}s, pushed ${watcher.pushed}/${watcher.maxFrames}`)
+          .join('\n')
+      },
+    },
+    timeoutMs: 120000,
+    execute: async (args, exec) => {
+      const sessionId = exec?.agent?.id
+      const action = String(args?.action ?? 'list').toLowerCase()
+      const value = { status: 'ok', action }
+
+      if (action === 'list') {
+        value.watchers = listWatchers(sessionId).map((watcher) => ({
+          label: watcher.label,
+          region: watcher.rect,
+          intervalSec: watcher.intervalSec,
+          everyFrame: watcher.always,
+          pushed: watcher.pushes,
+          maxFrames: watcher.maxPushes,
+        }))
+        return value
+      }
+
+      if (action === 'stop') {
+        const label = typeof args?.target === 'string' && args.target.trim() ? args.target.trim() : undefined
+        value.stopped = stopWatchersFor(sessionId, label).map((watcher) => watcher.label)
+        return value
+      }
+
+      if (action !== 'start') throw new Error(`unknown action "${action}": use start, stop or list`)
+      if (typeof args?.target !== 'string' || !args.target.trim()) throw new Error('target is required for action="start"')
+
+      const watcher = await startWatcher(sessionId, args.target.trim(), {
+        intervalSec: args?.intervalSec,
+        always: args?.everyFrame === true,
+        maxPushes: args?.maxFrames,
+        label: typeof args?.label === 'string' && args.label.trim() ? args.label.trim() : undefined,
+      })
+      value.label = watcher.label
+      value.region = watcher.rect
+      value.intervalSec = watcher.intervalSec
+      value.everyFrame = watcher.always
+      value.maxFrames = watcher.maxPushes
+      return value
+    },
+  }
+
   ctx.effect(() => {
     const disposers = [
       ctx.tools.register(captureTool),
       ctx.tools.register(pickTool),
       ctx.tools.register(regionsTool),
+      ctx.tools.register(watchTool),
     ]
     return () => {
       for (const dispose of disposers) {
@@ -699,6 +991,7 @@ export function apply(ctx, config = {}) {
           // ignore double dispose
         }
       }
+      for (const watcher of [...watchers.values()]) stopWatcher(watcher)
       engine.dispose()
     }
   })
@@ -738,7 +1031,20 @@ export function apply(ctx, config = {}) {
           }
         },
       })
-      logBoot({ phase: 'command-registered', command: 'look' })
+      scope.commands.register({
+        definitionId: 'dsh-screen-sense',
+        name: 'watch',
+        description: '持续观察一块固定区域：画面一变就自动把新截图发进对话（/watch <预设名|x,y,w,h> [秒] [every]，/watch stop [名字]）',
+        handler: async (invocation) => {
+          try {
+            const text = await runWatch(invocation, invocation?.rawInput)
+            return { kind: 'success', text }
+          } catch (error) {
+            return { kind: 'error', text: String(error?.message ?? error) }
+          }
+        },
+      })
+      logBoot({ phase: 'command-registered', command: 'look,watch' })
     } catch (error) {
       logBoot({ phase: 'command-failed', error: String(error?.message ?? error) })
       // a host without the commands service keeps the three tools working
