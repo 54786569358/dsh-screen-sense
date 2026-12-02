@@ -119,7 +119,7 @@ export function apply(ctx, config = {}) {
     name: 'screen_capture',
     description:
       'Take a screenshot of this computer and return it as an image you can see. Use it when the user asks what is on their screen, points at a window or app, wants UI text read, or wants the same fixed area checked again later. ' +
-      'Coordinates are physical pixels from the top-left of the virtual desktop (negative values reach monitors left of or above the primary one). ' +
+      'Coordinates are logical pixels from the top-left of the primary display (the numbers Windows reports), so they stay stable on scaled displays. ' +
       'Pass region="full" for the whole desktop, region="x,y,width,height" for a rectangle, or region="<name>" for a region saved with screen_regions. ' +
       'Screenshots are always written to disk; the returned path can be shared or opened by the user.',
     parameters: {
@@ -303,7 +303,7 @@ export function apply(ctx, config = {}) {
       properties: {
         action: { type: 'string', enum: ['list', 'set', 'remove'], description: 'What to do.' },
         name: { type: 'string', description: 'Preset name: 1-40 characters of letters, digits, dot, dash or underscore. Required for set and remove.' },
-        region: { type: 'string', description: 'For set: the rectangle as "x,y,width,height" (physical pixels) or the name of another preset to copy.' },
+        region: { type: 'string', description: 'For set: the rectangle as "x,y,width,height" (logical pixels) or the name of another preset to copy.' },
         note: { type: 'string', description: 'Optional human note stored with the preset.' },
       },
       required: ['action'],
