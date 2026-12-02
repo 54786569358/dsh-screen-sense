@@ -17,7 +17,7 @@ import { PresetStore, stateRoot } from './lib/presets.js'
 export const name = 'screen-sense'
 export const inject = ['tools']
 
-const PLUGIN_VERSION = '0.5.2'
+const PLUGIN_VERSION = '0.5.3'
 
 const FULL_ALIASES = new Set(['full', 'screen', 'all', 'desktop', 'everything'])
 
@@ -347,14 +347,18 @@ export function apply(ctx, config = {}) {
 
   // A probe is a tiny frame used only for comparison: the Electron path hands
   // back raw pixels, so a blinking cursor or a clock tick can be told apart from
-  // a real change by counting how many pixels actually differ.
+  // a real change by counting how many pixels actually differ. The first failure
+  // pins every later probe to the hash path: mixing the two kinds between ticks
+  // would make an unchanged screen compare as "everything changed".
+  let probeViaBitmap = typeof engine.probe === 'function'
   const probeFrame = async (rect) => {
-    if (typeof engine.probe === 'function') {
+    if (probeViaBitmap) {
       try {
         const probe = await engine.probe({ x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale: 0.2 })
         if (probe && probe.width > 0 && probe.height > 0) return { kind: 'bitmap', width: probe.width, height: probe.height, data: probe.data }
+        probeViaBitmap = false
       } catch {
-        // fall back to hashing captured files
+        probeViaBitmap = false
       }
     }
     await mkdir(shotsDir, { recursive: true })
