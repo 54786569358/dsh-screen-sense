@@ -366,18 +366,28 @@ export function apply(ctx, config = {}) {
     const caption =
       `【持续观察·${watcher.label}】第 ${watcher.pushes} 帧 · ${describeRect(shot.rect)} → ${shot.width}x${shot.height}` +
       `${note ? ` · ${note}` : ''}\n文件：${shot.path}`
-    await controller.prompt(
-      {
-        requestId: randomUUID(),
-        sessionId: watcher.sessionId,
-        mode: 'queue',
-        content: [
-          { type: 'image', mediaType: 'image/jpeg', data: shot.base64, name: basename(shot.path) },
-          { type: 'text', text: caption },
-        ],
-      },
-      new AbortController().signal,
-    )
+    try {
+      await controller.prompt(
+        {
+          requestId: randomUUID(),
+          sessionId: watcher.sessionId,
+          mode: 'queue',
+          content: [
+            { type: 'image', mediaType: 'image/jpeg', data: shot.base64, name: basename(shot.path) },
+            { type: 'text', text: caption },
+          ],
+        },
+        new AbortController().signal,
+      )
+    } catch (error) {
+      logBoot({
+        phase: 'push-failed',
+        command: 'watch',
+        error: String(error?.message ?? error),
+        stack: String(error?.stack ?? '').slice(0, 1200),
+      })
+      throw error
+    }
   }
 
   const tickWatcher = async (watcher) => {
@@ -922,16 +932,19 @@ export function apply(ctx, config = {}) {
         additionalProperties: false,
       },
       render(args, value) {
-        if (value.action === 'start') {
-          return `Watching ${describeRect(value.region)} every ${value.intervalSec}s (max ${value.maxFrames} frames, ${value.everyFrame ? 'every frame' : 'changes only'}). First frame is in the conversation.`
-        }
-        if (value.action === 'stop') {
-          return value.stopped.length === 0 ? 'No watcher matched.' : `Stopped: ${value.stopped.join(', ')}`
-        }
-        if (value.watchers.length === 0) return 'No active watchers.'
-        return value.watchers
-          .map((watcher) => `${watcher.label}: ${describeRect(watcher.region)} every ${watcher.intervalSec}s, pushed ${watcher.pushed}/${watcher.maxFrames}`)
-          .join('\n')
+        const text = (() => {
+          if (value.action === 'start') {
+            return `Watching ${describeRect(value.region)} every ${value.intervalSec}s (max ${value.maxFrames} frames, ${value.everyFrame ? 'every frame' : 'changes only'}). First frame is in the conversation.`
+          }
+          if (value.action === 'stop') {
+            return value.stopped.length === 0 ? 'No watcher matched.' : `Stopped: ${value.stopped.join(', ')}`
+          }
+          if (value.watchers.length === 0) return 'No active watchers.'
+          return value.watchers
+            .map((watcher) => `${watcher.label}: ${describeRect(watcher.region)} every ${watcher.intervalSec}s, pushed ${watcher.pushed}/${watcher.maxFrames}`)
+            .join('\n')
+        })()
+        return [{ type: 'text', text }]
       },
     },
     timeoutMs: 120000,
