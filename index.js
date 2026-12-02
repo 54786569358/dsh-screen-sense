@@ -481,9 +481,9 @@ export function apply(ctx, config = {}) {
       sessionId,
       label,
       rect: clamped.rect,
-      intervalSec: Math.round(clamp(options.intervalSec ?? 5, 1, 300)),
+      intervalSec: Math.round(clamp(options.intervalSec ?? 10, 1, 300)),
       always: options.always === true,
-      maxPushes: Math.round(clamp(options.maxPushes ?? 40, 1, 500)),
+      maxPushes: Math.round(clamp(options.maxPushes ?? 8, 1, 500)),
       minChangeRatio: clamp(options.minChangeRatio ?? 0.005, 0, 1),
       pushes: 0,
       errors: 0,
@@ -538,9 +538,9 @@ export function apply(ctx, config = {}) {
 
     const always = tokens.includes('every') || tokens.includes('all')
     const numeric = tokens.slice(1).filter((token) => /^\d+(\.\d+)?$/.test(token))
-    const intervalSec = numeric.length > 0 ? Number(numeric[0]) : 5
-    const watcher = await startWatcher(sessionId, tokens[0], { intervalSec, always, maxPushes: 40 })
-    return `已开始持续观察：${watcherSummary(watcher)}；停止用 /watch stop ${watcher.label}`
+    const intervalSec = numeric.length > 0 ? Number(numeric[0]) : 10
+    const watcher = await startWatcher(sessionId, tokens[0], { intervalSec, always, maxPushes: 8 })
+    return `已开始持续观察：${watcherSummary(watcher)}；停止用 /watch stop ${watcher.label}（每推一帧会作为一条消息进入对话）`
   }
 
   const captureTool = {
@@ -932,7 +932,7 @@ export function apply(ctx, config = {}) {
         },
         intervalSec: {
           type: 'number',
-          description: 'Seconds between checks (1-300, default 5). Each check only costs a small downscaled probe unless the pixels changed.',
+          description: 'Seconds between checks (1-300, default 10). Each check only costs a small downscaled probe unless the pixels changed.',
         },
         everyFrame: {
           type: 'boolean',
@@ -940,7 +940,7 @@ export function apply(ctx, config = {}) {
         },
         maxFrames: {
           type: 'number',
-          description: 'Stop automatically after this many pushed frames (1-500, default 40).',
+          description: 'Stop automatically after this many pushed frames (1-500, default 8). Every pushed frame costs one conversation turn, so keep this small unless the user asked for a long stream.',
         },
         minChangeRatio: {
           type: 'number',
