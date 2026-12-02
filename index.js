@@ -689,23 +689,33 @@ export function apply(ctx, config = {}) {
   // The command shows up in the "/" menu, which is the composer-side button: no
   // client bundle, no RPC bridge, and the shot still reaches the model as a
   // normal user message.
-  ctx.inject(['commands'], (scope) => {
-    if (typeof scope.commands?.register !== 'function') return
-    scope.commands.register({
-      definitionId: 'dsh-screen-sense',
-      name: 'look',
-      description: '框选屏幕区域，把这一块直接作为消息发进对话（可带预设名）',
-      handler: async (invocation) => {
-        const name = typeof invocation?.rawInput === 'string' ? invocation.rawInput.trim() : ''
-        try {
-          const text = await runLook(invocation, { name })
-          return { kind: 'success', text }
-        } catch (error) {
-          const message = String(error?.message ?? error)
-          if (/cancel|timed out|timeout/i.test(message)) return { kind: 'error', text: '已取消取景' }
-          return { kind: 'error', text: message }
-        }
-      },
-    })
-  })
+  const registerLookCommand = (scope) => {
+    try {
+      if (typeof scope?.commands?.register !== 'function') return
+      scope.commands.register({
+        definitionId: 'dsh-screen-sense',
+        name: 'look',
+        description: '框选屏幕区域，把这一块直接作为消息发进对话（可带预设名）',
+        handler: async (invocation) => {
+          const name = typeof invocation?.rawInput === 'string' ? invocation.rawInput.trim() : ''
+          try {
+            const text = await runLook(invocation, { name })
+            return { kind: 'success', text }
+          } catch (error) {
+            const message = String(error?.message ?? error)
+            if (/cancel|timed out|timeout/i.test(message)) return { kind: 'error', text: '已取消取景' }
+            return { kind: 'error', text: message }
+          }
+        },
+      })
+    } catch {
+      // a host without the commands service keeps the three tools working
+    }
+  }
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['commands'], registerLookCommand)
+  } else {
+    registerLookCommand({ commands: ctx.get?.('commands') })
+  }
 }
