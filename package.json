@@ -1,7 +1,7 @@
 {
   "name": "dsh-screen-sense",
-  "version": "0.2.0",
-  "description": "Let the DeepSeek Harness agent actually see the screen: capture the whole display, a rectangle or a saved region as an image, and keep watching the same area turn after turn.",
+  "version": "0.3.0",
+  "description": "Let the DeepSeek Harness agent actually see the screen: capture the whole display, a rectangle, a saved region or a mouse-dragged box as an image, and keep watching the same area turn after turn.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -15,6 +15,7 @@
     "lib/capture.js",
     "lib/presets.js",
     "lib/win-capture.ps1",
+    "lib/win-pick.ps1",
     "cordis.patch.yml",
     "locale/en.json",
     "locale/zh.json",

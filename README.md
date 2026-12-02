@@ -44,7 +44,7 @@ mklink /J "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-screen-sense" D:
 #    dsh.profile.bundles 数组里加一项： "dsh-screen-sense"
 ```
 
-重启 DSH 后，`screen_capture` / `screen_regions` 会出现在可用工具列表里。
+重启 DSH 后，`screen_capture` / `screen_pick` / `screen_regions` 会出现在可用工具列表里。
 
 > 注意：`package.json` 必须是 **不带 BOM 的 UTF-8**，否则插件清单解析会报 `Unexpected token '﻿'`。
 
@@ -74,6 +74,20 @@ mklink /J "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-screen-sense" D:
 Screenshot 720x450 px | region 0,0 1440x900 | screen 1440x900 | scale 0.5 | png | 1648 ms | C:\Users\...\shot-....png
 ```
 
+### `screen_pick` —— 让用户用鼠标框一块
+
+不用先整屏截图推算坐标：屏幕上会盖一层半透明遮罩，用户拖一个矩形，坐标就直接回来了，默认连这块的截图一起给。
+
+| 参数 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `name` | string | — | 顺手把框出来的区域存成预设，之后用 `region="这个名字"` |
+| `note` | string | — | 预设备注 |
+| `capture` | bool | `true` | `false` 只量坐标，不截图 |
+| `scale` / `format` / `quality` / `savePath` | — | 同上 | 与 `screen_capture` 一致 |
+| `timeoutSec` | int | `120` | 等用户拖完的时长，10–600 秒 |
+
+行为细节：拖不满 8×8 像素按取消处理，Esc 也取消；取消和超时都会返回明确错误，不会静默返回一个空区域。只在 Windows 上可用，其它平台让它直接给坐标。
+
 ### `screen_regions` —— 命名区域管理
 
 | 参数 | 说明 |
@@ -97,6 +111,16 @@ Screenshot 720x450 px | region 0,0 1440x900 | screen 1440x900 | scale 0.5 | png 
 4. 根据图回答；需要局部细节时，进入流程 B
 
 > 小技巧：第一次整屏用 `scale=0.5`，先看布局；确认要看的地方再放大截。
+
+### 流程 A2 · 让用户自己框（最省事，推荐）
+
+用户说："你帮我看看这块" / "就这里" / "我圈一下"。
+
+1. Agent 调 `screen_pick(name="target", note="用户框的区域")`
+2. 用户拖一个框，松手即完成；**框完的坐标直接存成预设 `target`，同一张图也回来了**
+3. 之后要看同一块：`screen_capture(region="target")`，不用再框、也不用算坐标
+
+> 一次动作 = 量坐标 + 截图 + 存预设。想只存不截：`screen_pick(name="target", capture=false)`。
 
 ### 流程 B · 读某个窗口 / 面板里的文字（矩形截取）
 

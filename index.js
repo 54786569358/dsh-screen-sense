@@ -148,6 +148,77 @@ export function apply(ctx, config = {}) {
     }
   }
 
+  const performCapture = async (exec, resolved, options = {}) => {
+    const screen = await engine.screen()
+    const clamped = clampToScreen(resolved.rect, screen)
+    const scale = clamp(options.scale ?? settings.defaultScale, 0.1, 1)
+    const format = options.format === 'jpeg' || options.format === 'jpg' ? 'jpeg' : 'png'
+    const quality = Math.round(clamp(options.quality ?? 82, 20, 100))
+    const delayMs = Math.round(clamp(options.delayMs ?? 0, 0, 15000))
+    if (delayMs > 0) await new Promise((done) => setTimeout(done, delayMs))
+
+    await mkdir(shotsDir, { recursive: true })
+    const outPath =
+      typeof options.savePath === 'string' && options.savePath.trim()
+        ? resolvePath(options.savePath.trim())
+        : join(shotsDir, `shot-${shotStamp()}.${format === 'jpeg' ? 'jpg' : 'png'}`)
+
+    const started = Date.now()
+    const { width, height } = await engine.capture({
+      x: clamped.rect.x,
+      y: clamped.rect.y,
+      width: clamped.rect.width,
+      height: clamped.rect.height,
+      scale,
+      format,
+      quality,
+      outPath,
+    })
+    const durationMs = Date.now() - started
+
+    const value = {
+      path: outPath,
+      width,
+      height,
+      region: clamped.rect,
+      scale,
+      format,
+      durationMs,
+      ...(clamped.clipped ? { clipped: true, requested: resolved.rect } : {}),
+      ...(resolved.preset ? { label: resolved.preset } : {}),
+    }
+    if (screen && !screen.unknown && screen.width > 0) {
+      value.screen = { x: screen.x, y: screen.y, width: screen.width, height: screen.height }
+    }
+
+    if (settings.emitImages && (await canEmitImages(ctx, exec))) {
+      const attachments = ctx.get('attachments')
+      if (attachments && typeof attachments.saveImage === 'function') {
+        try {
+          const data = await readFile(outPath)
+          const ref = await attachments.saveImage({
+            data: new Uint8Array(data),
+            mediaType: format === 'jpeg' ? 'image/jpeg' : 'image/png',
+            name: basename(outPath),
+          })
+          value.image = {
+            attachmentId: ref.attachmentId,
+            mediaType: ref.mediaType,
+            bytes: ref.bytes,
+            width: ref.width,
+            height: ref.height,
+            ...(ref.name ? { name: ref.name } : {}),
+          }
+        } catch {
+          // The file on disk is authoritative; a failed attachment only costs the inline picture.
+        }
+      }
+    }
+
+    void pruneShots()
+    return value
+  }
+
   const captureTool = {
     name: 'screen_capture',
     description:
@@ -265,73 +336,138 @@ export function apply(ctx, config = {}) {
     async execute(args, exec) {
       const options = args && typeof args === 'object' ? args : {}
       const resolved = await resolveRegion(options.region)
-      const screen = await engine.screen()
-      const clamped = clampToScreen(resolved.rect, screen)
-      const scale = clamp(options.scale ?? settings.defaultScale, 0.1, 1)
-      const format = options.format === 'jpeg' || options.format === 'jpg' ? 'jpeg' : 'png'
-      const quality = Math.round(clamp(options.quality ?? 82, 20, 100))
-      const delayMs = Math.round(clamp(options.delayMs ?? 0, 0, 15000))
-      if (delayMs > 0) await new Promise((done) => setTimeout(done, delayMs))
+      return performCapture(exec, resolved, options)
+    },
+  }
 
-      await mkdir(shotsDir, { recursive: true })
-      const outPath =
-        typeof options.savePath === 'string' && options.savePath.trim()
-          ? resolvePath(options.savePath.trim())
-          : join(shotsDir, `shot-${shotStamp()}.${format === 'jpeg' ? 'jpg' : 'png'}`)
-
-      const started = Date.now()
-      const { width, height } = await engine.capture({
-        x: clamped.rect.x,
-        y: clamped.rect.y,
-        width: clamped.rect.width,
-        height: clamped.rect.height,
-        scale,
-        format,
-        quality,
-        outPath,
-      })
-      const durationMs = Date.now() - started
-
-      const value = {
-        path: outPath,
-        width,
-        height,
-        region: clamped.rect,
-        scale,
-        format,
-        durationMs,
-        ...(clamped.clipped ? { clipped: true, requested: resolved.rect } : {}),
-        ...(resolved.preset ? { label: resolved.preset } : {}),
+  const pickTool = {
+    name: 'screen_pick',
+    description:
+      'Let the user point at a part of their screen instead of typing coordinates: a dim overlay appears, the user drags a rectangle with the mouse, and that rectangle is captured (and can be saved as a preset in the same call). Use this whenever the user says "this area", "here", "what I just circled", or when asking them for pixel numbers would be awkward. Windows only; on other platforms ask for an explicit region instead.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Optional preset name to save the picked rectangle under, so later calls can use region="<name>".',
+        },
+        note: { type: 'string', description: 'Optional note stored with the preset.' },
+        capture: {
+          type: 'boolean',
+          description: 'Capture the picked rectangle immediately. Default true; set false to only measure it or save a preset.',
+        },
+        scale: {
+          type: 'number',
+          description: 'Downscale factor between 0.1 and 1 applied before saving (1 = native pixels).',
+        },
+        format: { type: 'string', enum: ['png', 'jpeg'], description: 'Image format. png for text, jpeg for smaller files.' },
+        quality: { type: 'integer', description: 'JPEG quality 20-100 (ignored for png). Default 82.' },
+        savePath: { type: 'string', description: 'Absolute file path for the screenshot. Defaults to a timestamped file in the screen-sense shots folder.' },
+        timeoutSec: {
+          type: 'integer',
+          description: 'How long to wait for the user to finish dragging, 10-600 seconds (default 120).',
+        },
+      },
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          region: {
+            type: 'object',
+            properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+            required: ['x', 'y', 'width', 'height'],
+          },
+          screen: {
+            type: 'object',
+            properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+            required: ['x', 'y', 'width', 'height'],
+          },
+          preset: { type: 'string' },
+          note: { type: 'string' },
+          path: { type: 'string' },
+          width: { type: 'integer' },
+          height: { type: 'integer' },
+          label: { type: 'string' },
+          clipped: { type: 'boolean' },
+          requested: {
+            type: 'object',
+            properties: { x: { type: 'integer' }, y: { type: 'integer' }, width: { type: 'integer' }, height: { type: 'integer' } },
+            required: ['x', 'y', 'width', 'height'],
+          },
+          scale: { type: 'number' },
+          format: { type: 'string' },
+          durationMs: { type: 'integer' },
+          image: {
+            type: 'object',
+            properties: {
+              attachmentId: { type: 'string' },
+              mediaType: { type: 'string' },
+              bytes: { type: 'integer' },
+              width: { type: 'integer' },
+              height: { type: 'integer' },
+              name: { type: 'string' },
+            },
+            required: ['attachmentId', 'mediaType', 'bytes', 'width', 'height'],
+          },
+        },
+        required: ['region'],
+        additionalProperties: false,
+      },
+      presentationMeta(args, value) {
+        return { path: value.path }
+      },
+      render(args, value) {
+        const lines = [`Picked ${describeRect(value.region)}`]
+        if (value.preset) lines.push(`Saved preset ${value.preset}${value.note ? ` (${value.note})` : ''}`)
+        if (value.path) {
+          const parts = [`Screenshot ${value.width}x${value.height} px`]
+          if (value.clipped && value.requested) parts.push(`clipped from ${describeRect(value.requested)}`)
+          if (value.scale && value.scale !== 1) parts.push(`scale ${value.scale}`)
+          parts.push(String(value.format ?? 'png'))
+          if (typeof value.durationMs === 'number') parts.push(`${value.durationMs} ms`)
+          parts.push(value.path)
+          lines.push(parts.join(' | '))
+        } else {
+          lines.push('Not captured (capture=false).')
+        }
+        const blocks = [{ type: 'text', text: lines.join('\n') }]
+        const image = value.image
+        if (image && typeof image.attachmentId === 'string') {
+          blocks.push({
+            type: 'image',
+            attachment: {
+              attachmentId: image.attachmentId,
+              mediaType: image.mediaType,
+              bytes: image.bytes,
+              width: image.width,
+              height: image.height,
+              ...(image.name ? { name: image.name } : {}),
+            },
+          })
+        }
+        return blocks
+      },
+    },
+    timeoutMs: 620000,
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const options = args && typeof args === 'object' ? args : {}
+      const rectangle = await engine.pick({ timeoutSec: options.timeoutSec })
+      const value = { region: { ...rectangle } }
+      if (typeof options.name === 'string' && options.name.trim()) {
+        const saved = await store.set(options.name.trim(), rectangle, typeof options.note === 'string' ? options.note : undefined)
+        value.preset = saved.name
+        if (saved.note) value.note = saved.note
       }
+      const screen = await engine.screen().catch(() => undefined)
       if (screen && !screen.unknown && screen.width > 0) {
         value.screen = { x: screen.x, y: screen.y, width: screen.width, height: screen.height }
       }
-
-      if (settings.emitImages && (await canEmitImages(ctx, exec))) {
-        const attachments = ctx.get('attachments')
-        if (attachments && typeof attachments.saveImage === 'function') {
-          try {
-            const data = await readFile(outPath)
-            const ref = await attachments.saveImage({
-              data: new Uint8Array(data),
-              mediaType: format === 'jpeg' ? 'image/jpeg' : 'image/png',
-              name: basename(outPath),
-            })
-            value.image = {
-              attachmentId: ref.attachmentId,
-              mediaType: ref.mediaType,
-              bytes: ref.bytes,
-              width: ref.width,
-              height: ref.height,
-              ...(ref.name ? { name: ref.name } : {}),
-            }
-          } catch {
-            // The file on disk is authoritative; a failed attachment only costs the inline picture.
-          }
-        }
+      if (options.capture !== false) {
+        Object.assign(value, await performCapture(exec, { rect: rectangle, preset: value.preset }, options))
       }
-
-      void pruneShots()
       return value
     },
   }
@@ -453,7 +589,11 @@ export function apply(ctx, config = {}) {
   }
 
   ctx.effect(() => {
-    const disposers = [ctx.tools.register(captureTool), ctx.tools.register(regionsTool)]
+    const disposers = [
+      ctx.tools.register(captureTool),
+      ctx.tools.register(pickTool),
+      ctx.tools.register(regionsTool),
+    ]
     return () => {
       for (const dispose of disposers) {
         try {
